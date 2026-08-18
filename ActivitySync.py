@@ -72,11 +72,11 @@ def syncData(username, password, xingzhe_username, xingzhe_password, garmin_emai
 
     # login xingzhe account
     encrypter_public_key    = "-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDmuQkBbijudDAJgfffDeeIButq\nWHZvUwcRuvWdg89393FSdz3IJUHc0rgI/S3WuU8N0VePJLmVAZtCOK4qe4FY/eKm\nWpJmn7JfXB4HTMWjPVoyRZmSYjW4L8GrWmh51Qj7DwpTADadF3aq04o+s1b8LXJa\n8r6+TIqqL5WUHtRqmQIDAQAB\n-----END PUBLIC KEY-----\n"
-    safe_password           = encrpt(password, encrypter_public_key)
+    safe_password           = encrpt(xingzhe_password, encrypter_public_key)
     
     url     = "https://www.imxingzhe.com/api/v1/user/login/"
     data    = {
-        'account': username, 
+        'account': xingzhe_username, 
         'password': safe_password, 
     }
     res     = session.post(url, json=data, headers=headers)
@@ -174,4 +174,4 @@ def syncData(username, password, xingzhe_username, xingzhe_password, garmin_emai
 
             print("sync result:" + result.text)
 
-activity = syncData(os.getenv("USERNAME"), os.getenv("PASSWORD"), os.getenv("GARMIN_EMAIL"), os.getenv("GARMIN_PASSWORD"))
+activity = syncData(os.getenv("USERNAME"), os.getenv("PASSWORD"), os.getenv("XINGZHE_USERNAME"), os.getenv("XINGZHE_PASSWORD"),os.getenv("GARMIN_EMAIL"), os.getenv("GARMIN_PASSWORD"))
