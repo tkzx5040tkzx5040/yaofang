@@ -25,6 +25,8 @@ jobs:
       env:
         USERNAME: ${{ secrets.USERNAME }}
         PASSWORD: ${{ secrets.PASSWORD }}
+        XINGZHE_USERNAME: ${{ secrets.XINGZHE_USERNAME }}
+        XINGZHE_PASSWORD: ${{ secrets.XGZHE_PASSWORD }}
         GARMIN_EMAIL: ${{ secrets.GARMIN_EMAIL }}
         GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
       run: |
