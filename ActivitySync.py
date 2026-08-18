@@ -2,176 +2,701 @@ import base64
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import os
-import requests, json
+import requests
+import json
 from Crypto.PublicKey import RSA
 from Crypto.Cipher import PKCS1_v1_5
-import garth
-import zipfile
 import hashlib
-import re
 
-def encrpt(password, public_key):
-    rsa = RSA.importKey(public_key)
+
+# =========================
+# iGPSPORT 新版 API
+# =========================
+
+IGP_BASE_URL = "https://prod.zh.igpsport.com/service/"
+IGP_LOGIN_URL = IGP_BASE_URL + "auth/account/login"
+IGP_ACTIVITY_URL = IGP_BASE_URL + "web-gateway/web-analyze/activity/"
+IGP_QUERY_URL = IGP_ACTIVITY_URL + "queryMyActivity"
+IGP_DETAIL_URL = IGP_ACTIVITY_URL + "queryActivityDetail/"
+IGP_DOWNLOAD_URL = IGP_ACTIVITY_URL + "getDownloadUrl/"
+
+
+# =========================
+# 行者 API
+# =========================
+
+XINGZHE_LOGIN_URL = "https://www.imxingzhe.com/api/v1/user/login/"
+XINGZHE_WORKOUT_URL = "https://www.imxingzhe.com/api/v1/pgworkout/?offset=0&limit=100&sport=3&year=&month="
+XINGZHE_UPLOAD_URL = "https://www.imxingzhe.com/api/v1/fit/upload/"
+
+
+# 行者密码加密公钥
+XINGZHE_PUBLIC_KEY = """-----BEGIN PUBLIC KEY-----
+MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDmuQkBbijudDAJgfffDeeIButq
+WHZvUwcRuvWdg89393FSdz3IJUHc0rgI/S3WuU8N0VePJLmVAZtCOK4qe4FY/eKm
+WpJmn7JfXB4HTMWjPVoyRZmSYjW4L8GrWmh51Qj7DwpTADadF3aq04o+s1b8LXJa
+8r6+TIqqL5WUHtRqmQIDAQAB
+-----END PUBLIC KEY-----
+"""
+
+
+def encrypt_xingzhe_password(password):
+    rsa = RSA.importKey(XINGZHE_PUBLIC_KEY)
     cipher = PKCS1_v1_5.new(rsa)
-    return base64.b64encode(cipher.encrypt(password.encode())).decode()
+    return base64.b64encode(
+        cipher.encrypt(password.encode())
+    ).decode()
 
-def syncData(username, password, xingzhe_username, xingzhe_password, garmin_email = None, garmin_password = None):
+
+# =========================
+# iGPSPORT
+# =========================
+
+def igpsport_login(username, password):
+    print("正在登录 iGPSPORT...")
+
+    session = requests.Session()
+
     headers = {
-        'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36',
-        "Accept-Encoding" : "gzip, deflate",
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+        ),
+        "Accept": "application/json, text/plain, */*",
+        "timezone": "Asia/Shanghai",
+        "qiwu-app-version": "1.0.0",
     }
 
-    igp_host = "my.igpsport.com"
-    if os.getenv("IGPSPORT_REGION") == "global":
-        igp_host = "i.igpsport.com"
-        print("国际版暂时不支持")
-        return False
+    data = {
+        "appId": "igpsport-web",
+        "username": username,
+        "password": password,
+    }
 
-    session = requests.session()
-    type = 1 #default igp
-
-    if garmin_password is not None and garmin_password != '':
-        type = 2 #garmin
-
-
-    # login account
-    if type == 2:
-        print("同步佳明数据")
-
-        garth.configure(domain="garmin.cn")
-        garth.login(garmin_email, garmin_password)
-        activities = garth.connectapi(
-            f"/activitylist-service/activities/search/activities",
-            params={"activityType": "cycling", "limit": 10, "start": 0, 'excludeChildren': False},
+    try:
+        res = session.post(
+            IGP_LOGIN_URL,
+            json=data,
+            headers=headers,
+            timeout=30,
         )
-    else:
-        print("同步IGP数据")
+    except Exception as e:
+        print("iGPSPORT 网络连接失败:", e)
+        return None
 
-        url = "https://%s/Auth/Login" % igp_host
-        data = {
-            'username': username,
-            'password': password,
+    print("iGPSPORT 登录 HTTP 状态:", res.status_code)
+
+    if not res.ok:
+        print("iGPSPORT 登录失败:", res.text[:500])
+        return None
+
+    try:
+        result = res.json()
+    except Exception:
+        print("iGPSPORT 返回的数据不是 JSON:")
+        print(res.text[:500])
+        return None
+
+    access_token = result.get("data", {}).get("access_token")
+
+    if not access_token:
+        print("没有获取到 iGPSPORT access_token")
+        print("服务器返回:", result)
+        return None
+
+    session.headers.update({
+        "Authorization": "Bearer " + access_token,
+        "Accept": "application/json, text/plain, */*",
+        "timezone": "Asia/Shanghai",
+        "qiwu-app-version": "1.0.0",
+    })
+
+    print("iGPSPORT 登录成功")
+
+    return session
+
+
+def get_igpsport_activities(session):
+    """
+    获取 iGPSPORT 全部骑行记录。
+    使用新版 queryMyActivity 接口。
+    """
+
+    activities = []
+
+    page = 1
+    page_size = 20
+
+    while True:
+
+        params = {
+            "pageNo": str(page),
+            "pageSize": str(page_size),
+            "reqType": "0",   # FIT
+            "sort": "1",
         }
-        res = session.post(url, data, headers=headers)
-        setCookieValue = res.headers.get('Set-Cookie')
-        if(setCookieValue.find("loginTicket") == -1):
-            print("登录失败")
-            return False
-        loginToken = re.search(r'loginToken=(.*?);', setCookieValue).group(1)
-        if(loginToken == None):
-            print("登录失败")
-            return False
-        headers['Authorization'] = "Bearer %s" % loginToken
-        session.headers.update(headers)
-        # get igpsport list
-        url = "https://%s/Activity/ActivityList" % igp_host
-        res = session.get(url, headers=headers)
-        result = json.loads(res.text, strict=False)
 
-        activities = result["item"]
+        print("获取 iGPSPORT 活动列表，第", page, "页")
 
-    # login xingzhe account
-    encrypter_public_key    = "-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDmuQkBbijudDAJgfffDeeIButq\nWHZvUwcRuvWdg89393FSdz3IJUHc0rgI/S3WuU8N0VePJLmVAZtCOK4qe4FY/eKm\nWpJmn7JfXB4HTMWjPVoyRZmSYjW4L8GrWmh51Qj7DwpTADadF3aq04o+s1b8LXJa\n8r6+TIqqL5WUHtRqmQIDAQAB\n-----END PUBLIC KEY-----\n"
-    safe_password           = encrpt(xingzhe_password, encrypter_public_key)
-    
-    url     = "https://www.imxingzhe.com/api/v1/user/login/"
-    data    = {
-        'account': xingzhe_username, 
-        'password': safe_password, 
+        res = session.get(
+            IGP_QUERY_URL,
+            params=params,
+            timeout=30,
+        )
+
+        if not res.ok:
+            print("获取 iGPSPORT 活动失败:", res.status_code)
+            print(res.text[:500])
+            break
+
+        try:
+            result = res.json()
+        except Exception:
+            print("活动列表返回不是 JSON")
+            print(res.text[:500])
+            break
+
+        data = result.get("data", {})
+
+        rows = data.get("rows", [])
+
+        if not rows:
+            break
+
+        activities.extend(rows)
+
+        total_page = data.get("totalPage", 1)
+
+        print(
+            "本页:",
+            len(rows),
+            "条，累计:",
+            len(activities),
+            "条，共:",
+            total_page,
+            "页",
+        )
+
+        if page >= total_page:
+            break
+
+        page += 1
+
+    print("iGPSPORT 共获取", len(activities), "条活动")
+
+    return activities
+
+
+def get_igpsport_activity_detail(session, ride_id):
+
+    url = IGP_DETAIL_URL + str(ride_id)
+
+    res = session.get(
+        url,
+        timeout=30,
+    )
+
+    if not res.ok:
+        print(
+            "获取活动详情失败:",
+            ride_id,
+            res.status_code,
+        )
+        return None
+
+    try:
+        result = res.json()
+    except Exception:
+        print("活动详情不是 JSON:", ride_id)
+        return None
+
+    return result.get("data", {})
+
+
+def get_igpsport_fit(session, ride_id):
+
+    url = IGP_DOWNLOAD_URL + str(ride_id)
+
+    res = session.get(
+        url,
+        timeout=30,
+    )
+
+    if not res.ok:
+        print(
+            "获取 FIT 下载地址失败:",
+            ride_id,
+            res.status_code,
+        )
+        return None
+
+    try:
+        result = res.json()
+    except Exception:
+        print("FIT 下载接口返回不是 JSON")
+        return None
+
+    fit_url = result.get("data")
+
+    if not fit_url:
+        print("没有找到 FIT URL:", ride_id)
+        return None
+
+    print("下载 FIT:", ride_id)
+
+    fit_res = session.get(
+        fit_url,
+        timeout=60,
+    )
+
+    if not fit_res.ok:
+        print(
+            "FIT 下载失败:",
+            ride_id,
+            fit_res.status_code,
+        )
+        return None
+
+    return fit_res.content
+
+
+# =========================
+# 行者
+# =========================
+
+def xingzhe_login(username, password):
+
+    print("正在登录行者...")
+
+    session = requests.Session()
+
+    encrypted_password = encrypt_xingzhe_password(password)
+
+    data = {
+        "account": username,
+        "password": encrypted_password,
     }
-    res     = session.post(url, json=data, headers=headers)
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+        ),
+        "Accept-Encoding": "gzip, deflate",
+    }
+
+    try:
+        res = session.post(
+            XINGZHE_LOGIN_URL,
+            json=data,
+            headers=headers,
+            timeout=30,
+        )
+    except Exception as e:
+        print("行者网络连接失败:", e)
+        return None
+
+    print("行者登录 HTTP 状态:", res.status_code)
+
     if res.status_code != 200:
-        print("行者登录失败")
+        print("行者登录失败:")
+        print(res.text[:500])
+        return None
+
+    try:
+        result = res.json()
+    except Exception:
+        print("行者返回不是 JSON")
+        print(res.text[:500])
+        return None
+
+    if "data" not in result:
+        print("行者登录返回异常:", result)
+        return None
+
+    print(
+        "行者登录成功:",
+        result["data"].get("username", "")
+    )
+
+    return session
+
+
+def get_xingzhe_activities(session):
+
+    print("获取行者已有骑行记录...")
+
+    res = session.get(
+        XINGZHE_WORKOUT_URL,
+        timeout=30,
+    )
+
+    if not res.ok:
+        print(
+            "获取行者骑行记录失败:",
+            res.status_code,
+        )
+        print(res.text[:500])
+        return []
+
+    try:
+        result = res.json()
+    except Exception:
+        print("行者骑行数据不是 JSON")
+        return []
+
+    return result.get("data", {}).get("data", [])
+
+
+def datetime_to_timestamp_ms(start_time):
+
+    if not start_time:
+        return None
+
+    formats = [
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S",
+    ]
+
+    dt = None
+
+    for fmt in formats:
+        try:
+            dt = datetime.strptime(
+                start_time,
+                fmt,
+            )
+            break
+        except ValueError:
+            pass
+
+    if dt is None:
+        print("无法解析时间:", start_time)
+        return None
+
+    dt = dt.replace(
+        tzinfo=ZoneInfo("Asia/Shanghai")
+    )
+
+    return int(dt.timestamp() * 1000)
+
+
+def upload_to_xingzhe(
+    session,
+    fit_data,
+    start_time,
+):
+
+    filename = (
+        start_time.replace(":", "-")
+        .replace(" ", "_")
+        + ".fit"
+    )
+
+    md5 = hashlib.md5(fit_data).hexdigest()
+
+    data = {
+        "file_source": (
+            None,
+            "undefined",
+            None,
+        ),
+
+        "fit_filename": (
+            None,
+            filename,
+            None,
+        ),
+
+        "md5": (
+            None,
+            md5,
+            None,
+        ),
+
+        "name": (
+            None,
+            "IGPSPORT-" + start_time,
+            None,
+        ),
+
+        "sport": (
+            None,
+            "3",
+            None,
+        ),
+
+        "fit_file": (
+            filename,
+            fit_data,
+            "application/octet-stream",
+        ),
+    }
+
+    res = session.post(
+        XINGZHE_UPLOAD_URL,
+        files=data,
+        timeout=120,
+    )
+
+    print(
+        "行者上传:",
+        res.status_code,
+        res.text[:500],
+    )
+
+    return res.ok
+
+
+# =========================
+# 主同步程序
+# =========================
+
+def syncData(
+    igpsport_username,
+    igpsport_password,
+    xingzhe_username,
+    xingzhe_password,
+):
+
+    # -------------------------
+    # 1. 登录 iGPSPORT
+    # -------------------------
+
+    igp_session = igpsport_login(
+        igpsport_username,
+        igpsport_password,
+    )
+
+    if igp_session is None:
+        print("iGPSPORT 登录失败，程序结束")
         return False
-    result  = json.loads(res.text, strict=False)
-    print("用户名:%s" % result['data']['username'])
 
-    # get current month data
-    url     = "https://www.imxingzhe.com/api/v1/pgworkout/?offset=0&limit=10&sport=3&year=&month="
-    res     = session.get(url, headers=headers)
-    result  = json.loads(res.text, strict=False)
-    data  = result["data"]["data"]
+    # -------------------------
+    # 2. 获取 iGPSPORT 活动
+    # -------------------------
 
-    sync_data = []
-    # get not upload activity
-    timezone = ZoneInfo('Asia/Shanghai')  # to Shanghai timezero in Gtihub Action env
+    igp_activities = get_igpsport_activities(
+        igp_session
+    )
 
-    for activity in activities:
-        if type == 2: #garmin
-            dt        = datetime.strptime(activity["startTimeLocal"], "%Y-%m-%d %H:%M:%S")
-            dt2       = datetime(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, tzinfo=timezone)
-            s_time    = dt2.timestamp()
-            mk_time   = int(s_time) * 1000
+    if not igp_activities:
+        print("iGPSPORT 没有找到活动")
+        return True
+
+    # -------------------------
+    # 3. 登录行者
+    # -------------------------
+
+    xz_session = xingzhe_login(
+        xingzhe_username,
+        xingzhe_password,
+    )
+
+    if xz_session is None:
+        print("行者登录失败，程序结束")
+        return False
+
+    # -------------------------
+    # 4. 获取行者已有活动
+    # -------------------------
+
+    xz_activities = get_xingzhe_activities(
+        xz_session
+    )
+
+    xz_times = set()
+
+    for item in xz_activities:
+
+        start_time = item.get("start_time")
+
+        if start_time is not None:
+            xz_times.add(int(start_time))
+
+    print(
+        "行者已有活动时间:",
+        len(xz_times),
+    )
+
+    # -------------------------
+    # 5. 检查并同步
+    # -------------------------
+
+    sync_count = 0
+
+    for item in igp_activities:
+
+        ride_id = item.get("rideId")
+
+        if not ride_id:
+            continue
+
+        print(
+            "\n检查 iGPSPORT 活动:",
+            ride_id,
+        )
+
+        # 获取详情
+        detail = get_igpsport_activity_detail(
+            igp_session,
+            ride_id,
+        )
+
+        if not detail:
+            print("无法获取活动详情")
+            continue
+
+        start_time = detail.get("startTime")
+
+        fit_url = detail.get("fitUrl")
+
+        if not start_time:
+            print("没有 startTime，跳过")
+            continue
+
+        timestamp_ms = datetime_to_timestamp_ms(
+            start_time
+        )
+
+        if timestamp_ms is None:
+            continue
+
+        # 已经在行者
+        if timestamp_ms in xz_times:
+            print(
+                "行者已经存在:",
+                start_time,
+            )
+            continue
+
+        print(
+            "发现新的骑行:",
+            start_time,
+            "rideId:",
+            ride_id,
+        )
+
+        # -------------------------
+        # 6. 下载 FIT
+        # -------------------------
+
+        fit_data = None
+
+        # 优先使用详情里的 fitUrl
+        if fit_url:
+            print("使用活动详情 fitUrl")
+            fit_res = igp_session.get(
+                fit_url,
+                timeout=60,
+            )
+
+            if fit_res.ok:
+                fit_data = fit_res.content
+
+        # 如果详情没有 fitUrl，则使用 getDownloadUrl
+        if not fit_data:
+            print("尝试 getDownloadUrl")
+            fit_data = get_igpsport_fit(
+                igp_session,
+                ride_id,
+            )
+
+        if not fit_data:
+            print(
+                "FIT 获取失败，跳过:",
+                ride_id,
+            )
+            continue
+
+        print(
+            "FIT 大小:",
+            len(fit_data),
+            "bytes",
+        )
+
+        # -------------------------
+        # 7. 上传行者
+        # -------------------------
+
+        success = upload_to_xingzhe(
+            xz_session,
+            fit_data,
+            start_time,
+        )
+
+        if success:
+            print(
+                "同步成功:",
+                start_time,
+            )
+            sync_count += 1
+
+            xz_times.add(timestamp_ms)
+
         else:
-            dt        = datetime.strptime(activity["StartTime"], "%Y-%m-%d %H:%M:%S")
-            dt2       = datetime(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, tzinfo=timezone)
-            s_time    = dt2.timestamp()
-            mk_time   = int(s_time) * 1000
+            print(
+                "同步失败:",
+                start_time,
+            )
 
-        need_sync = True
+    print(
+        "\n本次同步完成，共同步:",
+        sync_count,
+        "条",
+    )
 
-        for item in data:
-            if item["start_time"] == mk_time:
-                need_sync = False
-                break
-        if need_sync:
-            sync_data.append(activity)
-
-    if len(sync_data) == 0:
-
-        print("nothing data need sync")
-
-    else:
-        #down file
-        upload_url = "https://www.imxingzhe.com/api/v1/fit/upload/"
-        for sync_item in sync_data:
-            if type == 2:  # garmin
-                rid     = sync_item['activityId']
-                rid = str(rid)
-                print("sync rid:" + rid)
-                res = garth.download(
-                    f"/download-service/files/activity/{rid}",
-                )
-                with open(rid+".zip", "wb") as f:
-                    f.write(res)
-                with zipfile.ZipFile(rid+".zip", 'r') as zip_ref:
-                    zip_ref.extractall(rid)
-                with open(rid+"/"+rid+"_ACTIVITY.fit", 'rb') as fd:
-                    data = fd.read()
-                    result = session.post(upload_url, files={
-                        "file_source": (None, "undefined", None),
-                        "fit_filename": (None, rid+"_ACTIVITY.fit", None),
-                        "md5": (None, hashlib.md5(data).hexdigest(), None),
-                        "name": (None, 'Garmin-' + sync_item["startTimeLocal"], None),
-                        "sport": (None, 3, None),  # 骑行
-                        "fit_file": (rid+"_ACTIVITY.fit", data, 'application/octet-stream')
-                    })
-            else:
-                rid     = sync_item["RideId"]
-                rid     = str(rid)
-                print("sync rid:" + rid)
+    return True
 
 
-                fit_json = "https://prod.zh.igpsport.com/service/web-gateway/web-analyze/activity/getDownloadUrl/%s" % rid
-                res = session.get(fit_json)
-                json_result = json.loads(res.text, strict=False)
-                #判断是否存在fitUrl
-                if 'data' in json_result:
-                    fit_url = json_result['data']
-                else:
-                    print("data not found")
-                    continue
-                
-                res     = session.get(fit_url)
-                result = session.post(upload_url, files={
-                    "file_source": (None, "undefined", None),
-                    "fit_filename": (None, sync_item["StartTime"]+'.fit', None),
-                    "md5": (None, hashlib.md5(res.content).hexdigest(), None),
-                    "name": (None, 'IGPSPORT-'+sync_item["StartTime"], None),
-                    "sport": (None, 3, None),  # 骑行
-                    "fit_file": (sync_item["StartTime"]+'.fit', res.content, 'application/octet-stream')
-                })
+# =========================
+# 程序入口
+# =========================
 
-            print("sync result:" + result.text)
+if __name__ == "__main__":
 
-activity = syncData(os.getenv("USERNAME"), os.getenv("PASSWORD"), os.getenv("XINGZHE_USERNAME"), os.getenv("XINGZHE_PASSWORD"),os.getenv("GARMIN_EMAIL"), os.getenv("GARMIN_PASSWORD"))
+    igpsport_username = os.getenv(
+        "USERNAME"
+    )
+
+    igpsport_password = os.getenv(
+        "PASSWORD"
+    )
+
+    xingzhe_username = os.getenv(
+        "XINGZHE_USERNAME"
+    )
+
+    xingzhe_password = os.getenv(
+        "XINGZHE_PASSWORD"
+    )
+
+    print("================================")
+    print("iGPSPORT → 行者 自动同步")
+    print("================================")
+
+    if not igpsport_username:
+        print("错误：USERNAME 未设置")
+        raise SystemExit(1)
+
+    if not igpsport_password:
+        print("错误：PASSWORD 未设置")
+        raise SystemExit(1)
+
+    if not xingzhe_username:
+        print("错误：XINGZHE_USERNAME 未设置")
+        raise SystemExit(1)
+
+    if not xingzhe_password:
+        print("错误：XINGZHE_PASSWORD 未设置")
+        raise SystemExit(1)
+
+    syncData(
+        igpsport_username,
+        igpsport_password,
+        xingzhe_username,
+        xingzhe_password,
+    )
+    
