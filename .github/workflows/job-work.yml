@@ -3,6 +3,7 @@ name: IGPSport Data Sync To Xingzhe
 on:
   schedule:
     - cron: '0 22 * * *'
+    workflow_dispatch:
   watch:
     types: started
 
